@@ -42,7 +42,7 @@ def _split_directives(value: str) -> List[str]:
             current.append(char)
             index += 1
             continue
-        if char == ",":
+        if char == "," and not in_quotes:
             chunk = "".join(current).strip()
             if chunk:
                 chunks.append(chunk)
@@ -64,13 +64,13 @@ def parse(value: Optional[str]) -> Dict[str, Optional[str]]:
     directives: Dict[str, Optional[str]] = {}
     for chunk in _split_directives(value):
         name, separated, raw = chunk.partition("=")
-        name = name.strip()
+        name = name.strip().lower()
         if not name:
             continue
         if not separated:
-            directives[name] = None
+            directives.setdefault(name, None)
             continue
-        directives[name] = raw.strip()
+        directives.setdefault(name, raw.strip())
     return directives
 
 
@@ -86,14 +86,18 @@ def _seconds(value: Optional[str]) -> Optional[int]:
     return int(text)
 
 
-def _lifetime_text(entries: List[str]) -> str:
+def _lifetime_text(entries: List[str]) -> Optional[str]:
+    """Return the smallest numeric value among ``entries``, or ``None``."""
     numbers = [number for number in (_seconds(entry) for entry in entries) if number is not None]
-    return str(max(numbers))
+    if not numbers:
+        return None
+    return str(min(numbers))
 
 
 def _keep(collected: Dict[str, Optional[str]], name: str, value: Optional[str]) -> None:
     """Record one directive in the mapping."""
-    collected[name] = value
+    if name not in collected:
+        collected[name] = value
 
 
 def merge(*values: Optional[str]) -> Dict[str, Optional[str]]:
@@ -102,9 +106,7 @@ def merge(*values: Optional[str]) -> Dict[str, Optional[str]]:
     ages: Dict[str, List[str]] = {name: [] for name in _TTL_DIRECTIVES}
     for value in values:
         for name, directive_value in parse(value).items():
-            if name == "proxy-revalidate":
-                name = "must-revalidate"
-            _keep(collected, name, None if name in _FLAG_DIRECTIVES else directive_value)
+            _keep(collected, name, directive_value)
             if name in ages and directive_value is not None:
                 ages[name].append(directive_value)
     if "no-store" in collected:
@@ -113,7 +115,9 @@ def merge(*values: Optional[str]) -> Dict[str, Optional[str]]:
         collected.pop("public", None)
     for name, entries in ages.items():
         if entries:
-            collected[name] = _lifetime_text(entries)
+            lifetime = _lifetime_text(entries)
+            if lifetime is not None:
+                collected[name] = lifetime
     return collected
 
 
@@ -129,7 +133,7 @@ def _directives(headers: Mapping[str, str]) -> Dict[str, Optional[str]]:
 def is_cacheable(headers: Mapping[str, str]) -> bool:
     """Return whether the response may be stored by any cache."""
     directives = _directives(headers)
-    return "no-store" not in directives and "no-cache" not in directives
+    return "no-store" not in directives
 
 
 def effective_ttl(headers: Mapping[str, str], shared: bool = False) -> int:
@@ -139,9 +143,9 @@ def effective_ttl(headers: Mapping[str, str], shared: bool = False) -> int:
         return 0
     if "no-cache" in directives:
         return 0
-    if "s-maxage" in directives:
+    if shared:
         value = _seconds(directives.get("s-maxage"))
-        if value:
+        if value is not None:
             return value
     if "max-age" in directives:
         lifetime = _seconds(directives["max-age"])
